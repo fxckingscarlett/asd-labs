@@ -9,7 +9,6 @@ from avl import AVL
 import time
 
 def keys(n, seed):
-    # простой генератор, чтобы не тащить random (в задании сказано только sys/os)
     out = []
     x = seed
     for _ in range(n):

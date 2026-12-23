@@ -134,7 +134,7 @@ def run_once(manifest, lab, workdir, in_path, out_path, timeout, extras=None):
             if arg_template:
                 fmt = {"in": str(in_path), "out": str(out_path)}
                 fmt.update({k: str(v) for k, v in extras.items()})
-                extra_args = [tok.replace("{impl}", "hash").format(**fmt) for tok in arg_template]
+                extra_args = [tok.replace("{impl}", "hash").replace("{method}", str(extras.get("method", "sort"))).format(**fmt) for tok in arg_template]
                 r = run_argv(argv + extra_args, cwd=workdir,
                              capture_output=True, text=True, timeout=timeout)
             else:

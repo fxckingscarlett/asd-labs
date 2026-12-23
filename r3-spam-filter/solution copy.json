@@ -1,0 +1,10 @@
+{
+  "author": "Шмелев",
+  "language": "Python 3.12",
+  "build": "",
+  "run": "python3 src/main.py",
+  "impl": "hash",
+  "runs": [
+    {"impl": "hash"}
+  ]
+}

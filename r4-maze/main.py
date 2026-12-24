@@ -1,34 +1,128 @@
 import sys
+import struct
 from collections import deque
 
 WALL, PASS, START, EXIT = 4, 2, 10, 9
 VALID = {WALL, PASS, START, EXIT}
+
 DR = {'U': -1, 'D': 1, 'L': 0, 'R': 0}
 DC = {'U': 0, 'D': 0, 'L': -1, 'R': 1}
 
+COL_WALL  = (40, 40, 40)
+COL_PASS  = (240, 240, 240)
+COL_START = (0, 200, 0)
+COL_EXIT  = (0, 140, 255)
+COL_DFS   = (220, 100, 0)
+COL_BFS   = (0, 0, 220)
+COL_BOTH  = (180, 0, 180)
+
+OUT_PATH = None
+
 
 def fail(line, code):
-    sys.stdout.write(f"ERROR {line} {code}\n")
+    msg = f"ERROR {line} {code}\n"
+    if OUT_PATH is not None:
+        with open(OUT_PATH, 'w', encoding='utf-8') as f:
+            f.write(msg)
+    else:
+        sys.stdout.write(msg)
     sys.exit(0)
 
 
 def tokens(s):
-    return s.replace('\t', ' ').replace('\r', ' ').replace('\v', ' ').replace('\f', ' ').split()
+    return (s.replace('\t', ' ').replace('\r', ' ')
+             .replace('\v', ' ').replace('\f', ' ').split())
+
+
+def write_bmp(path, grid, dfs_path, bfs_path, start, exit_, order):
+    R, C = len(grid), len(grid[0])
+    max_dim = max(R, C)
+    cell = max(1, min(20, 1200 // max_dim))
+    W, H = C * cell, R * cell
+
+    stride = ((W * 3 + 3) // 4) * 4
+    pixels = bytearray(stride * H)
+
+    def fill_cell(r, c, color, inset=0):
+        for dr in range(inset, cell - inset):
+            for dc in range(inset, cell - inset):
+                y = (R - 1 - r) * cell + dr
+                x = c * cell + dc
+                off = y * stride + x * 3
+                pixels[off]     = color[0]
+                pixels[off + 1] = color[1]
+                pixels[off + 2] = color[2]
+
+    for r in range(R):
+        for c in range(C):
+            v = grid[r][c]
+            if v == WALL:
+                fill_cell(r, c, COL_WALL)
+            elif v == START:
+                fill_cell(r, c, COL_START)
+            elif v == EXIT:
+                fill_cell(r, c, COL_EXIT)
+            else:
+                fill_cell(r, c, COL_PASS)
+
+    def path_cells(path):
+        if not path:
+            return set()
+        cells = {start}
+        r, c = start
+        for d in path:
+            r += DR[d]
+            c += DC[d]
+            cells.add((r, c))
+        return cells
+
+    dfs_cells = path_cells(dfs_path)
+    bfs_cells = path_cells(bfs_path)
+
+    inset = max(1, cell // 4)
+    for (r, c) in (dfs_cells | bfs_cells):
+        if (r, c) == start or (r, c) == exit_:
+            continue
+        if (r, c) in dfs_cells and (r, c) in bfs_cells:
+            fill_cell(r, c, COL_BOTH, inset)
+        elif (r, c) in dfs_cells:
+            fill_cell(r, c, COL_DFS, inset)
+        else:
+            fill_cell(r, c, COL_BFS, inset)
+
+    file_size = 54 + len(pixels)
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<2sIHHI', b'BM', file_size, 0, 0, 54))
+        f.write(struct.pack('<IiiHHIIiiII', 40, W, H, 1, 24, 0,
+                            len(pixels), 2835, 2835, 0, 0))
+        f.write(pixels)
 
 
 def main():
-    if len(sys.argv) != 3:
+    global OUT_PATH
+
+    args = sys.argv[1:]
+    draw_path = None
+    if '--draw' in args:
+        idx = args.index('--draw')
+        if idx + 1 >= len(args):
+            sys.stdout.write("ERROR 1 bad_header\n")
+            return
+        draw_path = args[idx + 1]
+        args = args[:idx] + args[idx + 2:]
+
+    if len(args) != 2:
         sys.stdout.write("ERROR 1 bad_header\n")
         return
 
-    in_path, out_path = sys.argv[1], sys.argv[2]
+    in_path, out_path = args[0], args[1]
+    OUT_PATH = out_path
 
     try:
         with open(in_path, 'rb') as f:
             raw = f.read()
     except OSError:
-        sys.stdout.write("ERROR 1 bad_header\n")
-        return
+        fail(1, 'bad_header')
 
     try:
         text = raw.decode('utf-8')
@@ -40,7 +134,6 @@ def main():
         lines = lines[:-1]
     total_lines = len(lines)
 
-    # --- заголовок: первая непустая строка ---
     header_idx = None
     for i, ln in enumerate(lines):
         if tokens(ln):
@@ -57,10 +150,10 @@ def main():
 
     order = tk[1]
 
-    # --- поле ---
     grid = []
     width = None
-    start = exit_ = None
+    start = None
+    exit_ = None
 
     for i in range(header_idx + 1, len(lines)):
         tk = tokens(lines[i])
@@ -98,45 +191,47 @@ def main():
         fail(total_lines + 1, 'bad_markers')
 
     R, C = len(grid), width
+    sr, sc = start
 
-    # --- DFS: итеративный, точная копия рекурсивного порядка ---
     visited = [[False] * C for _ in range(R)]
     dfs_viewed = 0
     dfs_path = []
-    found = False
+    dfs_found = False
 
-    sr, sc = start
     visited[sr][sc] = True
     dfs_viewed += 1
 
     if (sr, sc) == exit_:
-        found = True
+        dfs_found = True
     else:
-        # кадр: (r, c, индекс следующего направления, ход, которым пришли)
         stack = [(sr, sc, 0, None)]
         while stack:
             r, c, di, move_in = stack[-1]
             if di >= 4:
                 stack.pop()
                 continue
+
             d = order[di]
             stack[-1] = (r, c, di + 1, move_in)
+
             nr, nc = r + DR[d], c + DC[d]
             if (0 <= nr < R and 0 <= nc < C
-                    and grid[nr][nc] != WALL and not visited[nr][nc]):
+                    and grid[nr][nc] != WALL
+                    and not visited[nr][nc]):
                 visited[nr][nc] = True
                 dfs_viewed += 1
+
                 if (nr, nc) == exit_:
                     path = [d]
-                    for fr, fc, _, mv in reversed(stack):
+                    for _, _, _, mv in reversed(stack):
                         if mv is not None:
                             path.append(mv)
                     dfs_path = list(reversed(path))
-                    found = True
+                    dfs_found = True
                     break
+
                 stack.append((nr, nc, 0, d))
 
-    # --- BFS ---
     vis_b = [[False] * C for _ in range(R)]
     parent = [[None] * C for _ in range(R)]
     q = deque()
@@ -151,10 +246,12 @@ def main():
         if (r, c) == exit_:
             bfs_found = True
             break
+
         for d in order:
             nr, nc = r + DR[d], c + DC[d]
             if (0 <= nr < R and 0 <= nc < C
-                    and grid[nr][nc] != WALL and not vis_b[nr][nc]):
+                    and grid[nr][nc] != WALL
+                    and not vis_b[nr][nc]):
                 vis_b[nr][nc] = True
                 parent[nr][nc] = (r, c, d)
                 q.append((nr, nc))
@@ -169,9 +266,8 @@ def main():
             r, c = pr, pc
         bfs_path = rev[::-1]
 
-    # --- вывод ---
     out = []
-    if found:
+    if dfs_found:
         out.append(f"DFS {len(dfs_path)} {dfs_viewed} {''.join(dfs_path)}")
     else:
         out.append(f"DFS NO {dfs_viewed}")
@@ -183,6 +279,12 @@ def main():
 
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(out) + '\n')
+
+    if draw_path is not None:
+        write_bmp(draw_path, grid,
+                  dfs_path if dfs_found else [],
+                  bfs_path if bfs_found else [],
+                  start, exit_, order)
 
 
 if __name__ == '__main__':
